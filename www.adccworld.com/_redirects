@@ -1,0 +1,3 @@
+/films/*  https://adccworld-production.up.railway.app/films/:splat  200
+/api/*  https://adccworld-production.up.railway.app/api/:splat  200
+/stream/*  https://adccworld-production.up.railway.app/stream/:splat  200
