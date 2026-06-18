@@ -1,0 +1,6 @@
+numpy
+scipy
+starlette
+uvicorn
+miniaudio
+python-multipart
