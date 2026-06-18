@@ -87,30 +87,69 @@ def generate_hashes(peaks: list[tuple[int, int]]) -> list[tuple[int, float]]:
     return fingerprints
 
 def process_audio_data(data: np.ndarray, fs: int) -> list[tuple[int, float]]:
-    """Processes raw audio data to extract hashes."""
+    """Processes raw audio data to extract hashes in memory-efficient chunks."""
     # Convert stereo to mono
     if len(data.shape) > 1:
         data = data.mean(axis=1)
         
-    # Convert integer PCM data to float normalized to [-1.0, 1.0]
-    if data.dtype == np.int16:
-        data = data.astype(np.float32) / 32768.0
-    elif data.dtype == np.int32:
-        data = data.astype(np.float32) / 2147483648.0
-    elif data.dtype != np.float32 and data.dtype != np.float64:
-        data = data.astype(np.float32)
-        
     # Resample if sample rate doesn't match target rate
     if fs != DEFAULT_FS:
+        # Convert to float for resampling
+        if data.dtype == np.int16:
+            data = data.astype(np.float32) / 32768.0
+        elif data.dtype == np.int32:
+            data = data.astype(np.float32) / 2147483648.0
+        elif data.dtype != np.float32 and data.dtype != np.float64:
+            data = data.astype(np.float32)
         num_samples = int(len(data) * DEFAULT_FS / fs)
         data = signal.resample(data, num_samples)
         fs = DEFAULT_FS
         
-    # Extract spectrogram, peaks, and hashes
-    spectrogram = get_spectrogram(data, fs)
-    peaks = find_peaks(spectrogram)
-    hashes = generate_hashes(peaks)
+    # Define chunk size: 5 minutes = 300 seconds
+    chunk_length_seconds = 300
+    chunk_size = chunk_length_seconds * DEFAULT_FS  # 4,800,000 samples
+    overlap_size = NPERSEG  # overlap to avoid boundary effects
     
+    peaks = []
+    total_samples = len(data)
+    step = chunk_size
+    
+    for start_idx in range(0, total_samples, step):
+        end_idx = min(start_idx + chunk_size + overlap_size, total_samples)
+        chunk_data = data[start_idx:end_idx]
+        
+        if len(chunk_data) < NPERSEG:
+            break
+            
+        # Convert this chunk to float32 normalized to [-1.0, 1.0] only when needed
+        if chunk_data.dtype == np.int16:
+            chunk_data_float = chunk_data.astype(np.float32) / 32768.0
+        elif chunk_data.dtype == np.int32:
+            chunk_data_float = chunk_data.astype(np.float32) / 2147483648.0
+        elif chunk_data.dtype != np.float32 and chunk_data.dtype != np.float64:
+            chunk_data_float = chunk_data.astype(np.float32)
+        else:
+            chunk_data_float = chunk_data
+            
+        # Compute spectrogram for this chunk
+        chunk_spec = get_spectrogram(chunk_data_float, DEFAULT_FS)
+        
+        # Find peaks in the chunk
+        chunk_peaks = find_peaks(chunk_spec)
+        
+        # Map peak time offsets back to the global timeline
+        # Each time bin in the spectrogram corresponds to TIME_STEP (0.032s), i.e., 512 samples.
+        start_t_idx = start_idx // 512
+        for f_idx, t_idx in chunk_peaks:
+            global_t_idx = start_t_idx + t_idx
+            
+            # Only keep the peak if it belongs to the current chunk range (not the overlap)
+            # unless this is the very last chunk.
+            is_last_chunk = (start_idx + step >= total_samples)
+            if t_idx < (chunk_size // 512) or is_last_chunk:
+                peaks.append((f_idx, global_t_idx))
+                
+    hashes = generate_hashes(peaks)
     return hashes
 
 def fingerprint_file(file_path: str) -> list[tuple[int, float]]:
