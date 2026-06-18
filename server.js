@@ -3,6 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const url = require('url');
 
+const SYNC_SERVER_URL = process.env.SYNC_SERVER_URL || 'http://127.0.0.1:5000';
+
 const PORT = process.env.PORT || 3000;
 const BASE_DIR = __dirname;
 const SITE_DIR = path.join(BASE_DIR, 'www.adccworld.com');
@@ -56,6 +58,35 @@ function sanitizeJSONString(str) {
         }
     }
     return result;
+}
+
+function proxyRequest(req, res, targetPath) {
+    const parsedTarget = url.parse(SYNC_SERVER_URL);
+    const useHttps = parsedTarget.protocol === 'https:';
+    const httpModule = useHttps ? require('https') : require('http');
+
+    const options = {
+        hostname: parsedTarget.hostname,
+        port: parsedTarget.port || (useHttps ? 443 : 80),
+        path: targetPath,
+        method: req.method,
+        headers: { ...req.headers }
+    };
+    
+    delete options.headers['host'];
+    
+    const proxyReq = httpModule.request(options, (proxyRes) => {
+        res.writeHead(proxyRes.statusCode, proxyRes.headers);
+        proxyRes.pipe(res, { end: true });
+    });
+    
+    proxyReq.on('error', (err) => {
+        console.error('Proxy error:', err);
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Bad Gateway: Sync server is not running or unreachable.' }));
+    });
+    
+    req.pipe(proxyReq, { end: true });
 }
 
 const server = http.createServer((req, res) => {
@@ -378,6 +409,28 @@ const server = http.createServer((req, res) => {
                                 }
                             }
 
+                            // Delete from Python fingerprint server as well (non-blocking)
+                            const parsedTarget = url.parse(SYNC_SERVER_URL);
+                            const useHttps = parsedTarget.protocol === 'https:';
+                            const httpModule = useHttps ? require('https') : require('http');
+
+                            const deleteReq = httpModule.request({
+                                hostname: parsedTarget.hostname,
+                                port: parsedTarget.port || (useHttps ? 443 : 80),
+                                path: '/api/movies/delete',
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json'
+                                }
+                            }, (deleteRes) => {
+                                deleteRes.resume();
+                            });
+                            deleteReq.on('error', (err) => {
+                                console.warn('Failed to notify Python server of film deletion:', err.message);
+                            });
+                            deleteReq.write(JSON.stringify({ id: uuid }));
+                            deleteReq.end();
+
                             res.writeHead(200, { 'Content-Type': 'application/json' });
                             res.end(JSON.stringify({ success: true }));
                         });
@@ -433,17 +486,15 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    // 4. /sync/match POST routing (Mock implementation)
+    // 4. /sync/match POST routing (Proxied to Python sync backend)
     if (pathname === '/sync/match' && req.method === 'POST') {
-        // Just return a mock sync response for demonstration
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({
-            offset_seconds: 45.0,
-            confidence: 0.96,
-            ad_url: '',
-            cc_url: '',
-            message: 'Mock sync successful!'
-        }));
+        proxyRequest(req, res, '/api/sync/match');
+        return;
+    }
+
+    // 4b. /api/movies/fingerprint POST routing (Proxied to Python sync backend)
+    if (pathname === '/api/movies/fingerprint' && req.method === 'POST') {
+        proxyRequest(req, res, '/api/movies/fingerprint');
         return;
     }
 
