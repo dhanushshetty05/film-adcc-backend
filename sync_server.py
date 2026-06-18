@@ -95,6 +95,32 @@ async def handle_fingerprint(request: Request):
         except Exception as e:
             return JSONResponse({"error": f"Failed to decode audio file: {str(e)}"}, status_code=400)
             
+        # Save the reference audio track for client streaming
+        try:
+            storage_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "storage.googleapis.com", "adccworld", "films", movie_id)
+            os.makedirs(storage_dir, exist_ok=True)
+            
+            # Clean up any existing track files first
+            if os.path.exists(storage_dir):
+                for f in os.listdir(storage_dir):
+                    if f.startswith("track."):
+                        try:
+                            os.remove(os.path.join(storage_dir, f))
+                        except Exception as rm_err:
+                            print(f"Warning: Could not remove old track file {f}: {rm_err}")
+            
+            filename = audio_file.filename or "track.wav"
+            _, ext = os.path.splitext(filename)
+            if not ext:
+                ext = ".wav"
+                
+            audio_save_path = os.path.join(storage_dir, f"track{ext.lower()}")
+            with open(audio_save_path, "wb") as f:
+                f.write(audio_bytes)
+            print(f"Saved reference audio track to: {audio_save_path}")
+        except Exception as save_err:
+            print(f"Warning: Failed to save audio track to storage: {save_err}")
+            
         # Process and extract fingerprints
         print(f"Fingerprinting movie '{title}' (ID: {movie_id})...")
         hashes = fingerprint.process_audio_data(data, fs)

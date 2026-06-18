@@ -486,6 +486,70 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    // 3b. /stream/:uuid/audio routing
+    const audioMatch = pathname.match(/^\/stream\/([a-f0-9-]+)\/audio$/);
+    if (audioMatch) {
+        const uuid = audioMatch[1];
+        const filmStorageDir = path.join(STORAGE_DIR, 'adccworld', 'films', uuid);
+
+        fs.readdir(filmStorageDir, (err, files) => {
+            if (err || !files) {
+                res.writeHead(404, { 'Content-Type': 'text/plain' });
+                res.end('Audio directory not found');
+                return;
+            }
+
+            const audioFile = files.find(f => f.startsWith('track.'));
+            if (!audioFile) {
+                res.writeHead(404, { 'Content-Type': 'text/plain' });
+                res.end('Audio track file not found');
+                return;
+            }
+
+            const audioPath = path.join(filmStorageDir, audioFile);
+            fs.stat(audioPath, (statErr, stats) => {
+                if (statErr || !stats.isFile()) {
+                    res.writeHead(404, { 'Content-Type': 'text/plain' });
+                    res.end('Audio track not found');
+                    return;
+                }
+
+                const ext = path.extname(audioFile).toLowerCase();
+                const contentType = MIME_TYPES[ext] || 'audio/mpeg';
+                const totalLength = stats.size;
+                const range = req.headers.range;
+
+                if (range) {
+                    const parts = range.replace(/bytes=/, "").split("-");
+                    const start = parseInt(parts[0], 10);
+                    const end = parts[1] ? parseInt(parts[1], 10) : totalLength - 1;
+                    const chunksize = (end - start) + 1;
+
+                    res.writeHead(206, {
+                        'Content-Range': `bytes ${start}-${end}/${totalLength}`,
+                        'Accept-Ranges': 'bytes',
+                        'Content-Length': chunksize,
+                        'Content-Type': contentType,
+                        'Access-Control-Allow-Origin': '*'
+                    });
+
+                    const fileStream = fs.createReadStream(audioPath, { start, end });
+                    fileStream.pipe(res);
+                } else {
+                    res.writeHead(200, {
+                        'Content-Length': totalLength,
+                        'Content-Type': contentType,
+                        'Accept-Ranges': 'bytes',
+                        'Access-Control-Allow-Origin': '*'
+                    });
+                    const fileStream = fs.createReadStream(audioPath);
+                    fileStream.pipe(res);
+                }
+            });
+        });
+        return;
+    }
+
     // 4. /sync/match POST routing (Proxied to Python sync backend)
     if (pathname === '/sync/match' && req.method === 'POST') {
         proxyRequest(req, res, '/api/sync/match');
